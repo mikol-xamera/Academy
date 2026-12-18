@@ -1,0 +1,35 @@
+#!/bin/sh
+# Keep /root/brain checked out and in sync with the GitHub repo.
+# Never discards local work: on local changes or divergence it fails loudly.
+set -eu
+REPO="git@github.com:mikol-xamera/Academy.git"
+DIR="/root/brain"
+BRANCH="main"
+export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+
+if [ ! -d "$DIR/.git" ]; then
+    echo "Cloning $REPO into $DIR"
+    git clone --branch "$BRANCH" "$REPO" "$DIR"
+    exit 0
+fi
+
+cd "$DIR"
+git fetch --quiet origin "$BRANCH"
+
+if [ -n "$(git status --porcelain)" ]; then
+    echo "ERROR: $DIR has local changes, not syncing:" >&2
+    git status --short >&2
+    exit 1
+fi
+
+LOCAL=$(git rev-parse HEAD)
+REMOTE=$(git rev-parse "origin/$BRANCH")
+if [ "$LOCAL" = "$REMOTE" ]; then
+    echo "In sync with origin/$BRANCH at $(git rev-parse --short HEAD)"
+elif git merge-base --is-ancestor HEAD "origin/$BRANCH"; then
+    git merge --ff-only --quiet "origin/$BRANCH"
+    echo "Updated to $(git rev-parse --short HEAD)"
+else
+    echo "ERROR: $DIR has diverged from origin/$BRANCH (local $LOCAL, remote $REMOTE), not syncing" >&2
+    exit 1
+fi
