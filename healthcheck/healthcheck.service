@@ -1,5 +1,5 @@
 [Unit]
-Description=HTTP health endpoint (GET /health)
+Description=HTTP health endpoint (GET /health, GET /install)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -7,6 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/bin/python3 /opt/healthcheck/health.py
 Environment=HEALTH_PORT=8080
+LoadCredential=install-token:/etc/healthcheck/install-token
 Restart=always
 RestartSec=2
 DynamicUser=yes

@@ -1,0 +1,11 @@
+[Unit]
+Description=Trigger for brain-install (used by healthcheck GET /install)
+
+[Socket]
+ListenStream=/run/brain-install.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

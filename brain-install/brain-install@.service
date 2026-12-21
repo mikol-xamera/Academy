@@ -1,0 +1,13 @@
+[Unit]
+Description=Install/update components from /root/brain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=HOME=/root
+ExecStart=/usr/local/bin/brain-install
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=brain-install
+RuntimeMaxSec=1h

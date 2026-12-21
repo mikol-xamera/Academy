@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Install or update every component in /root/brain.
+
+A component is a top-level folder of the repo that has an install.sh.
+First syncs /root/brain with GitHub (brain-sync), then runs each component's
+install.sh (as root, from inside its folder) if the component is new or its
+folder changed in git since it was last installed successfully.
+
+Prints the result as JSON on stdout; progress and install output go to stderr.
+Exit code 0 when everything went fine, 1 otherwise.
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+
+REPO = os.environ.get("BRAIN_DIR", "/root/brain")
+STATE = os.environ.get("BRAIN_INSTALL_STATE", "/var/lib/brain-install")
+SYNC = os.environ.get("BRAIN_SYNC", "/usr/local/bin/brain-sync")
+SKIP_SYNC = os.environ.get("BRAIN_INSTALL_SKIP_SYNC") == "1"  # for testing unpushed commits
+TIMEOUT = int(os.environ.get("BRAIN_INSTALL_TIMEOUT", "900"))  # per install.sh, seconds
+TAIL = 4000  # max characters of output returned per step
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def tail(text):
+    text = text.strip()
+    return text if len(text) <= TAIL else "...\n" + text[-TAIL:]
+
+
+def run(cmd, cwd=None, timeout=TIMEOUT):
+    """Run cmd, return (exit code, combined stdout+stderr). Never raises on failure."""
+    try:
+        p = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=timeout)
+        return p.returncode, p.stdout.decode(errors="replace")
+    except subprocess.TimeoutExpired as e:
+        out = (e.output or b"").decode(errors="replace")
+        return -1, f"{out}\nTimed out after {timeout}s"
+    except OSError as e:
+        return -1, str(e)
+
+
+def components():
+    for name in sorted(os.listdir(REPO)):
+        if not name.startswith(".") and os.path.isfile(os.path.join(REPO, name, "install.sh")):
+            yield name
+
+
+def install_all(result):
+    if SKIP_SYNC:
+        result["sync"] = "skipped"
+    else:
+        log("Syncing with GitHub")
+        code, out = run([SYNC], timeout=300)
+        result["sync"] = tail(out)
+        if code != 0:
+            result["error"] = "Sync with GitHub failed, nothing installed"
+            return
+
+    for name in components():
+        code, tree = run(["git", "-C", REPO, "rev-parse", f"HEAD:{name}"], timeout=30)
+        if code != 0:
+            result["failed"].append({"name": name, "error": "Folder is not committed in git",
+                                     "output": tail(tree)})
+            continue
+        tree = tree.strip()
+
+        state_file = os.path.join(STATE, name)
+        try:
+            with open(state_file) as f:
+                installed = f.read().strip()
+        except FileNotFoundError:
+            installed = None
+
+        if installed == tree:
+            result["unchanged"].append(name)
+            continue
+
+        action = "install" if installed is None else "update"
+        log(f"[{name}] {action} to {tree[:12]}")
+        code, out = run(["sh", "./install.sh"], cwd=os.path.join(REPO, name))
+        for line in out.splitlines():
+            log(f"[{name}] {line}")
+
+        entry = {"name": name, "version": tree[:12], "output": tail(out)}
+        if code == 0:
+            with open(state_file + ".tmp", "w") as f:
+                f.write(tree + "\n")
+            os.replace(state_file + ".tmp", state_file)
+            result["installed" if installed is None else "updated"].append(entry)
+            log(f"[{name}] ok")
+        else:
+            entry["error"] = f"install.sh failed with exit code {code}"
+            result["failed"].append(entry)
+            log(f"[{name}] FAILED (exit code {code})")
+
+    if result["failed"]:
+        result["error"] = "Installing failed for: " + ", ".join(e["name"] for e in result["failed"])
+
+
+def main():
+    result = {"status": "ok", "installed": [], "updated": [], "unchanged": [], "failed": []}
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    with open(os.path.join(STATE, ".lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            result["error"] = "Another install is already running"
+        else:
+            try:
+                install_all(result)
+            except Exception as e:  # report, don't leave the caller without an answer
+                result["error"] = f"{type(e).__name__}: {e}"
+
+    if "error" in result:
+        result["status"] = "error"
+        log(f"Install failed: {result['error']}")
+    else:
+        log(f"Install ok: {len(result['installed'])} installed, {len(result['updated'])} updated, "
+            f"{len(result['unchanged'])} unchanged")
+    print(json.dumps(result, indent=2), flush=True)
+    return 0 if result["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
