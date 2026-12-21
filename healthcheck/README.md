@@ -11,6 +11,30 @@ Returns `200` when the server is healthy, otherwise `503`, with a JSON body show
 | disk   | `/` usage below limit (%)             | `HEALTH_MAX_DISK_PCT`      | 90      |
 | memory | available memory above limit (%)      | `HEALTH_MIN_MEM_AVAIL_PCT` | 10      |
 | load   | 1-min load below limit × CPU count    | `HEALTH_MAX_LOAD_PER_CPU`  | 2.0     |
+| services | every own component installed fine and its systemd units work | | |
+
+`services` lists each component that `brain-install` manages (see `brain-install/README.md`), with its version, install time and the state of each of its units (the `.service`, `.timer`, `.socket` files in its folder):
+
+- a timer or socket works when it is active;
+- a service started by a timer or socket works when its last run succeeded;
+- any other service works when it is running.
+
+So a stopped or failed service, or a failed install, makes `/health` answer `503`.
+
+```json
+"services": {
+  "ok": true,
+  "components": {
+    "brain-sync": {
+      "ok": true, "version": "f0a9b8d60b14", "installed_at": "2026-12-21T08:55:02+00:00",
+      "units": {
+        "brain-sync.service": {"ok": true, "state": "inactive (dead)", "last_run": "success"},
+        "brain-sync.timer": {"ok": true, "state": "active (waiting)"}
+      }
+    }
+  }
+}
+```
 
 ## GET /install
 
@@ -29,7 +53,7 @@ curl "http://<server>:8080/install?token=<token>"
 
 The call waits until the install is done (at most 30 minutes, `INSTALL_TIMEOUT`).
 
-The service runs as an unprivileged user; the install itself runs as root in `brain-install`, which this service starts through `/run/brain-install.sock`. To change the token, edit the file and restart the service.
+The service runs as the unprivileged system user `healthcheck` (made by `install.sh`); the install itself runs as root in `brain-install`, which this service starts through `/run/brain-install.sock`. To change the token, edit the file and restart the service.
 
 ## Logging
 

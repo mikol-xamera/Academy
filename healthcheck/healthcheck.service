@@ -10,8 +10,13 @@ Environment=HEALTH_PORT=8080
 LoadCredential=install-token:/etc/healthcheck/install-token
 Restart=always
 RestartSec=2
-DynamicUser=yes
+# A static system user (made by install.sh), not DynamicUser: dynamic users can't
+# reach D-Bus here, which /health needs to ask systemd about our services.
+User=healthcheck
+Group=healthcheck
 NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

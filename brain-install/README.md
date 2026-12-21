@@ -20,6 +20,8 @@ Make a folder with an `install.sh` that installs it, commit and push, then call 
 - should be safe to run again over an existing install;
 - has 15 minutes (`BRAIN_INSTALL_TIMEOUT`).
 
+Put the component's systemd unit files (`.service`, `.timer`, `.socket`, `.path`, `.mount`) in its folder, named as installed: `/health` checks exactly those units to tell whether the component works.
+
 A service that answers `/install` itself (healthcheck) must restart with a delay, as `healthcheck/install.sh` does, or the caller loses its answer.
 
 ## Files
@@ -27,6 +29,7 @@ A service that answers `/install` itself (healthcheck) must restart with a delay
 - `brain-install`: the installer, to `/usr/local/bin`.
 - `brain-install.socket`, `brain-install@.service`: systemd runs the installer as root when someone connects to `/run/brain-install.sock`. This is how the unprivileged healthcheck service starts it.
 - State: `/var/lib/brain-install/<component>` holds the git tree id last installed. Delete a file to force that component to reinstall.
+- Status: `/var/lib/brain-install-status/status.json` (readable by all) lists every component, its version, install time, last install result and units. Written on each run that gets past the sync; read by `/health`.
 
 Logs: `journalctl -t brain-install`.
 

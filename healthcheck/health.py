@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Minimal health endpoint.
 
-GET /health  -> 200 if the server is healthy, else 503.
+GET /health  -> 200 if the server is healthy, else 503. Includes our own services:
+                every component brain-install manages, with the state of its systemd units.
 GET /install -> (needs the install token) installs/updates the server from /root/brain
                 via brain-install; 200 with what changed, or 500 with what went wrong.
 """
@@ -11,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -21,6 +23,50 @@ MIN_MEM_AVAIL_PCT = float(os.environ.get("HEALTH_MIN_MEM_AVAIL_PCT", "10"))
 MAX_LOAD_PER_CPU = float(os.environ.get("HEALTH_MAX_LOAD_PER_CPU", "2.0"))
 INSTALL_SOCKET = os.environ.get("INSTALL_SOCKET", "/run/brain-install.sock")
 INSTALL_TIMEOUT = float(os.environ.get("INSTALL_TIMEOUT", "1800"))
+STATUS_FILE = os.environ.get("INSTALL_STATUS_FILE", "/var/lib/brain-install-status/status.json")
+
+
+def unit_states(units):
+    """systemctl show for several units -> {unit: {property: value}}."""
+    out = subprocess.run(
+        ["systemctl", "show", "--property=LoadState,ActiveState,SubState,Result,TriggeredBy",
+         "--", *units], capture_output=True, text=True, timeout=10, check=True).stdout
+    blocks = out.strip().split("\n\n")
+    return {unit: dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+            for unit, block in zip(units, blocks)}
+
+
+def unit_check(unit, p):
+    """Whether one unit works. Services started by a timer or socket only need a clean last run."""
+    if p.get("LoadState") != "loaded":
+        return {"ok": False, "state": p.get("LoadState", "unknown")}
+    state = f"{p.get('ActiveState')} ({p.get('SubState')})"
+    if unit.endswith(".service") and p.get("TriggeredBy"):
+        ok = p.get("ActiveState") != "failed" and p.get("Result") == "success"
+        return {"ok": ok, "state": state, "last_run": p.get("Result")}
+    return {"ok": p.get("ActiveState") == "active", "state": state}
+
+
+def services():
+    """Our own components (from brain-install's status file) and whether each one works."""
+    try:
+        with open(STATUS_FILE) as f:
+            comps = json.load(f).get("components", {})
+    except FileNotFoundError:
+        return {"ok": False, "error": "No install status yet: run /install"}
+    units = [u for c in comps.values() for u in c.get("units", []) if "@." not in u]  # skip templates
+    states = unit_states(units) if units else {}
+
+    result = {}
+    for name, c in comps.items():
+        unit_results = {u: unit_check(u, states[u]) for u in c.get("units", []) if u in states}
+        entry = {"ok": c.get("install") == "ok" and all(u["ok"] for u in unit_results.values()),
+                 "version": c.get("version"), "installed_at": c.get("installed_at"),
+                 "units": unit_results}
+        if c.get("install") != "ok":
+            entry["install_error"] = c.get("error")
+        result[name] = entry
+    return {"ok": all(e["ok"] for e in result.values()), "components": result}
 
 
 def check():
@@ -41,6 +87,11 @@ def check():
     load1 = os.getloadavg()[0]
     cpus = os.cpu_count() or 1
     checks["load"] = {"ok": load1 < MAX_LOAD_PER_CPU * cpus, "load1": round(load1, 2), "cpus": cpus}
+
+    try:
+        checks["services"] = services()
+    except Exception as e:  # can't tell whether our services work: report it, keep the rest
+        checks["services"] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
     healthy = all(c["ok"] for c in checks.values())
     return healthy, {"status": "ok" if healthy else "unhealthy", "checks": checks}

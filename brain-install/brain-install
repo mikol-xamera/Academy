@@ -8,15 +8,22 @@ folder changed in git since it was last installed successfully.
 
 Prints the result as JSON on stdout; progress and install output go to stderr.
 Exit code 0 when everything went fine, 1 otherwise.
+
+Also writes a world-readable status file (STATUS_FILE) listing every component,
+its installed version, last install result and its systemd units (the unit
+files in its folder). GET /health reads it to report on our own services.
 """
 import fcntl
 import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 REPO = os.environ.get("BRAIN_DIR", "/root/brain")
 STATE = os.environ.get("BRAIN_INSTALL_STATE", "/var/lib/brain-install")
+STATUS_FILE = os.environ.get("BRAIN_INSTALL_STATUS", "/var/lib/brain-install-status/status.json")
+UNIT_SUFFIXES = (".service", ".timer", ".socket", ".path", ".mount")
 SYNC = os.environ.get("BRAIN_SYNC", "/usr/local/bin/brain-sync")
 SKIP_SYNC = os.environ.get("BRAIN_INSTALL_SKIP_SYNC") == "1"  # for testing unpushed commits
 TIMEOUT = int(os.environ.get("BRAIN_INSTALL_TIMEOUT", "900"))  # per install.sh, seconds
@@ -51,6 +58,32 @@ def components():
             yield name
 
 
+def units_of(name):
+    return sorted(f for f in os.listdir(os.path.join(REPO, name)) if f.endswith(UNIT_SUFFIXES))
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def load_status():
+    try:
+        with open(STATUS_FILE) as f:
+            return json.load(f).get("components", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def save_status(comps):
+    _, commit = run(["git", "-C", REPO, "rev-parse", "--short", "HEAD"], timeout=30)
+    os.makedirs(os.path.dirname(STATUS_FILE), mode=0o755, exist_ok=True)
+    tmp = STATUS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"updated_at": now(), "commit": commit.strip(), "components": comps}, f, indent=2)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATUS_FILE)
+
+
 def install_all(result):
     if SKIP_SYNC:
         result["sync"] = "skipped"
@@ -62,11 +95,17 @@ def install_all(result):
             result["error"] = "Sync with GitHub failed, nothing installed"
             return
 
+    prev = load_status()
+    status = {}
     for name in components():
+        comp = status[name] = {**prev.get(name, {}), "units": units_of(name)}
+        comp.pop("error", None)
+        comp.pop("failed_at", None)
         code, tree = run(["git", "-C", REPO, "rev-parse", f"HEAD:{name}"], timeout=30)
         if code != 0:
             result["failed"].append({"name": name, "error": "Folder is not committed in git",
                                      "output": tail(tree)})
+            comp.update(install="failed", error="Folder is not committed in git")
             continue
         tree = tree.strip()
 
@@ -79,6 +118,10 @@ def install_all(result):
 
         if installed == tree:
             result["unchanged"].append(name)
+            comp.update(install="ok", version=tree[:12])
+            if not comp.get("installed_at"):  # installed before status files existed
+                mtime = os.path.getmtime(state_file)
+                comp["installed_at"] = datetime.fromtimestamp(mtime, timezone.utc).isoformat(timespec="seconds")
             continue
 
         action = "install" if installed is None else "update"
@@ -93,12 +136,15 @@ def install_all(result):
                 f.write(tree + "\n")
             os.replace(state_file + ".tmp", state_file)
             result["installed" if installed is None else "updated"].append(entry)
+            comp.update(install="ok", version=tree[:12], installed_at=now())
             log(f"[{name}] ok")
         else:
             entry["error"] = f"install.sh failed with exit code {code}"
             result["failed"].append(entry)
+            comp.update(install="failed", error=entry["error"], failed_at=now())
             log(f"[{name}] FAILED (exit code {code})")
 
+    save_status(status)
     if result["failed"]:
         result["error"] = "Installing failed for: " + ", ".join(e["name"] for e in result["failed"])
 

@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+id healthcheck >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent \
+    --shell /usr/sbin/nologin healthcheck
 install -d -m 755 /opt/healthcheck
 install -m 755 health.py /opt/healthcheck/health.py
 
