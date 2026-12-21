@@ -24,3 +24,14 @@ curl -i http://localhost:8080/health
 ```
 
 systemd restarts the service if it crashes (`Restart=always`) and starts it at boot (`enabled`).
+
+## Logging
+
+Logs go to the systemd journal (`journalctl -u healthcheck -f`), one line per request with the client IP:
+
+```
+203.0.113.7 "GET /health HTTP/1.1" 200 -
+203.0.113.7 connection closed by client (ConnectionResetError)
+```
+
+Clients that hang up mid-request (reset, broken pipe, timeout), common with internet scanners, get the one-line note above instead of a traceback. Any other error is still logged with a full traceback.
